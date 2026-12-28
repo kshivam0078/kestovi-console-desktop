@@ -16,6 +16,7 @@ if (isConsole) {
     bioCanEnroll: () => !!call('bioCanEnroll'),
     bioLabel: () => String(call('bioLabel') || ''),
     bioLogin: () => { call('bioLogin'); },
+    bioConfirm: (what) => { call('bioConfirm', String(what || '')); },
     bioLoginState: () => String(call('bioLoginState') || ''),
     bioTakeKey: () => String(call('bioTakeKey') || ''),
     bioSave: (key, label) => { call('bioSave', String(key || ''), String(label || '')); },

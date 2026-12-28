@@ -48,11 +48,11 @@ async function bioSave(key, label) {
     bioSaveState = 'ok';
   } catch (e) { bioClear(); bioSaveState = 'fail'; }
 }
-async function bioLogin() {
+async function bioLogin(msg) {
   bioLoginState = 'pending'; bioPendingKey = '';
   try {
     if (!bioHasKey()) { bioLoginState = 'gone'; return; }
-    const ok = await hello.verify('Sign in to Kestovi Console');
+    const ok = await hello.verify(msg || 'Sign in to Kestovi Console');
     if (!ok) { bioLoginState = 'fail'; return; }
     bioPendingKey = safeStorage.decryptString(fs.readFileSync(dataFile('bio.dat')));
     bioLoginState = bioPendingKey ? 'ok' : 'fail';
@@ -75,6 +75,7 @@ ipcMain.on('kc-sync', (e, fn, a, b) => {
     case 'bioSaveState': e.returnValue = bioSaveState; break;
     case 'bioTakeKey': { const k = bioPendingKey; bioPendingKey = ''; e.returnValue = k; break; }
     case 'bioLogin': bioLogin(); e.returnValue = true; break;
+    case 'bioConfirm': bioLogin('Kestovi Console: confirm it is you. ' + String(a || '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 80)); e.returnValue = true; break;
     case 'bioSave':
       if (typeof a === 'string' && a.indexOf('|') > 0 && a.length <= 300) bioSave(a, typeof b === 'string' ? b : '');
       e.returnValue = true; break;

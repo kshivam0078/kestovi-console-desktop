@@ -1,6 +1,6 @@
 {
   "name": "kestovi-console-desktop",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "Kestovi Console",
   "main": "main.js",
   "scripts": {
