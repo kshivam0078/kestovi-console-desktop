@@ -14,9 +14,11 @@ const hello = require('./hello.js');
 const CONSOLE_URL = 'https://script.google.com/macros/s/AKfycbzL9cLWjqy1c_5x0qpvYX6OyHv-jHnb6BzSd85osGm24qamFb72-tC0PJwcWXURy9Wu/exec?page=console';
 const IDLE_LOCK_SEC = 180;
 
+if (process.env.KC_SELFTEST) { try { app.setPath('userData', path.join(process.env.KC_SELFTEST, 'ud')); } catch (e) {} }
 if (!app.requestSingleInstanceLock()) { app.quit(); }
 
-let win = null, lockView = null, tray = null, locked = false;
+let win = null, lockView = null, tray = null, locked = false, quitting = false;
+const START_HIDDEN = process.argv.includes('--hidden');
 let helloOk = false, bioPendingKey = '', bioLoginState = '', bioSaveState = '';
 
 function assetPath(f) { return app.isPackaged ? path.join(process.resourcesPath, 'assets', f) : path.join(__dirname, 'assets', f); }
@@ -111,7 +113,19 @@ function createWindow() {
   win.webContents.on('did-finish-load', () => {
     win.webContents.executeJavaScript(`(function(){function h(){var c=document.querySelectorAll('div,section');for(var i=0;i<c.length;i++){var el=c[i];if(el.children.length>4)continue;if((el.textContent||'').indexOf('created by a Google Apps Script user')!==-1){el.style.display='none';return true;}}return false;}if(h())return;var n=0,iv=setInterval(function(){n++;if(h()||n>20)clearInterval(iv);},500);})();`).catch(() => {});
   });
-  win.once('ready-to-show', () => win.show());
+  win.once('ready-to-show', () => { if (!START_HIDDEN) win.show(); });
+  // Closing the window keeps the app running in the tray (and locks it). Quit from the tray menu.
+  win.on('close', (ev) => {
+    if (quitting) return;
+    ev.preventDefault();
+    win.hide();
+    lockNow();
+    const st = readJson('prefs.json');
+    if (!st.trayTold) {
+      writeJson('prefs.json', Object.assign(st, { trayTold: true }));
+      try { new Notification({ title: 'Kestovi Console is still running', body: 'It stays in the tray for updates. Right-click the tray icon and choose Quit to close it.', icon: assetPath('icon.ico') }).show(); } catch (e) {}
+    }
+  });
   win.on('resize', layoutLock);
   win.loadURL(CONSOLE_URL);
 }
@@ -146,8 +160,9 @@ function createTray() {
     { label: 'Open Kestovi Console', click: () => { if (win) { win.show(); win.focus(); } } },
     { label: 'Check for updates', click: () => checkUpdates(true) },
     { label: 'Lock now', click: () => lockNow() },
+    { label: 'Start with Windows', type: 'checkbox', checked: autoStartOn(), click: (mi) => setAutoStart(mi.checked) },
     { type: 'separator' },
-    { label: 'Quit', click: () => app.quit() }
+    { label: 'Quit', click: () => { quitting = true; app.quit(); } }
   ]));
   tray.on('click', () => { if (win) { win.show(); win.focus(); } });
 }
@@ -164,7 +179,7 @@ function setupUpdates() {
       const n = new Notification({ title: 'Update ready: v' + info.version, body: 'It installs when you close the app. Click to restart now.', icon: assetPath('icon.ico') });
       n.on('click', async () => {
         const r = await dialog.showMessageBox(win, { type: 'info', buttons: ['Restart now', 'Later'], defaultId: 0, cancelId: 1, title: 'Kestovi Console', message: 'Update ready: v' + info.version, detail: 'Restart now to finish the update, or it installs when you close the app.' });
-        if (r.response === 0) autoUpdater.quitAndInstall(false, true);
+        if (r.response === 0) { quitting = true; autoUpdater.quitAndInstall(false, true); }
       });
       n.show();
     } catch (e) {}
@@ -179,18 +194,28 @@ function checkUpdates(manual) {
   }).catch(() => { if (manual) dialog.showMessageBox(win, { message: 'Could not check for updates. Please try again later.' }); });
 }
 
+/* ---------- start with Windows ---------- */
+function autoStartOn() { const p = readJson('prefs.json'); return p.autoStart !== false; }
+function setAutoStart(on) {
+  writeJson('prefs.json', Object.assign(readJson('prefs.json'), { autoStart: !!on }));
+  if (!app.isPackaged) return;
+  try { app.setLoginItemSettings({ openAtLogin: !!on, args: ['--hidden'] }); } catch (e) {}
+}
+
 /* ---------- start ---------- */
 app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } });
+app.on('before-quit', () => { quitting = true; });
 app.whenReady().then(async () => {
   app.setAppUserModelId('com.kestovi.console.desktop');
   createWindow();
+  setAutoStart(autoStartOn());
   createTray();
   hello.available().then((ok) => { helloOk = ok; });
   setInterval(() => { try { if (!locked && powerMonitor.getSystemIdleTime() >= IDLE_LOCK_SEC) lockNow(); } catch (e) {} }, 15000);
   powerMonitor.on('lock-screen', () => lockNow());
   setupUpdates();
 });
-app.on('window-all-closed', () => app.quit());
+app.on('window-all-closed', () => { /* keep running in the tray */ });
 
 // Self-test (developer only): KC_SELFTEST=<folder> saves a screenshot and checks the bridge in every frame, then quits.
 if (process.env.KC_SELFTEST) {
