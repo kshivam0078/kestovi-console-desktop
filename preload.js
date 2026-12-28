@@ -22,7 +22,8 @@ if (isConsole) {
     bioSaveState: () => String(call('bioSaveState') || ''),
     bioClear: () => { call('bioClear'); },
     alertHas: () => !!call('alertHas'),
-    alertSave: (key) => { call('alertSave', String(key || '')); }
+    alertSave: (key) => { call('alertSave', String(key || '')); },
+    takeView: () => String(call('takeView') || '')
   });
 } else if (location.protocol === 'file:') {
   contextBridge.exposeInMainWorld('KestoviLock', { unlock: () => ipcRenderer.send('kc-unlock') });

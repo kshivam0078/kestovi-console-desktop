@@ -65,6 +65,7 @@ ipcMain.on('kc-sync', (e, fn, a, b) => {
   if (!fromConsole(e)) { e.returnValue = null; return; }
   switch (fn) {
     case 'deviceId': e.returnValue = deviceId(); break;
+    case 'takeView': { const v = pendingView; pendingView = ''; e.returnValue = v; break; }
     case 'appVersion': e.returnValue = app.getVersion(); break;
     case 'kind': e.returnValue = 'desktop'; break;
     case 'bioHasKey': e.returnValue = bioHasKey(); break;
@@ -173,6 +174,13 @@ function alertTray() {
   } catch (e) {}
 }
 function alertSeen() { if (alertUnread) { alertUnread = 0; alertTray(); } }
+let pendingView = '';
+const KC_VIEWS = ['health', 'erreport', 'overview', 'tenants', 'subreq', 'security', 'settings', 'releases'];
+function alertView(a) {
+  const sid = String(a.sid || '');
+  if (a.kind === 'dev' && /^[A-Za-z0-9_-]{6,80}$/.test(sid)) return 'security|so|' + sid;
+  return KC_VIEWS.indexOf(String(a.view || '')) >= 0 ? String(a.view) : '';
+}
 async function pollAlerts() {
   const k = alertKey(); if (!k || alertBusy) return; alertBusy = true;
   try {
@@ -190,7 +198,7 @@ async function pollAlerts() {
       const silent = a.level === 'info' || (j.quiet && a.level !== 'critical');
       try {
         const n = new Notification({ title: a.title, body: a.body, icon: assetPath('icon.ico'), silent, urgency: a.level === 'critical' ? 'critical' : 'normal', timeoutType: a.level === 'critical' ? 'never' : 'default' });
-        n.on('click', () => { if (win) { win.show(); win.focus(); } alertSeen(); });
+        n.on('click', () => { pendingView = alertView(a); if (win) { win.show(); win.focus(); } alertSeen(); });
         n.show();
       } catch (e) {}
       if (!win || !win.isVisible() || !win.isFocused()) alertUnread++;
