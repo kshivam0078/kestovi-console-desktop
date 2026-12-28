@@ -20,7 +20,9 @@ if (isConsole) {
     bioTakeKey: () => String(call('bioTakeKey') || ''),
     bioSave: (key, label) => { call('bioSave', String(key || ''), String(label || '')); },
     bioSaveState: () => String(call('bioSaveState') || ''),
-    bioClear: () => { call('bioClear'); }
+    bioClear: () => { call('bioClear'); },
+    alertHas: () => !!call('alertHas'),
+    alertSave: (key) => { call('alertSave', String(key || '')); }
   });
 } else if (location.protocol === 'file:') {
   contextBridge.exposeInMainWorld('KestoviLock', { unlock: () => ipcRenderer.send('kc-unlock') });

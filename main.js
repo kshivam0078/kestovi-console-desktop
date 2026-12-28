@@ -5,7 +5,7 @@
 //    (Electron safeStorage / DPAPI) and only opened after a Windows Hello check.
 //  - Locks after 3 minutes idle; unlock with Windows Hello.
 //  - Updates download in the background and install when the app closes.
-const { app, BrowserWindow, WebContentsView, Tray, Menu, shell, nativeImage, ipcMain, powerMonitor, Notification, dialog, safeStorage } = require('electron');
+const { app, BrowserWindow, WebContentsView, Tray, Menu, shell, nativeImage, ipcMain, powerMonitor, Notification, dialog, safeStorage, net } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
@@ -78,6 +78,8 @@ ipcMain.on('kc-sync', (e, fn, a, b) => {
       if (typeof a === 'string' && a.indexOf('|') > 0 && a.length <= 300) bioSave(a, typeof b === 'string' ? b : '');
       e.returnValue = true; break;
     case 'bioClear': bioClear(); e.returnValue = true; break;
+    case 'alertHas': e.returnValue = !!alertKey(); break;
+    case 'alertSave': alertSaveKey(String(a || '')); e.returnValue = true; break;
     default: e.returnValue = null;
   }
 });
@@ -150,6 +152,55 @@ async function unlock() {
 }
 ipcMain.on('kc-unlock', (e) => { if (lockView && e.sender === lockView.webContents) unlock(); });
 
+/* ---------- live alerts ---------- */
+// The Console gives this PC its own alert key once signed in. Every minute the app asks
+// for new alerts and shows them as Windows notifications, even when the window is closed.
+let alertUnread = 0, alertBusy = false;
+function alertKey() {
+  try { if (!fs.existsSync(dataFile('alert.dat')) || !safeStorage.isEncryptionAvailable()) return ''; return safeStorage.decryptString(fs.readFileSync(dataFile('alert.dat'))); } catch (e) { return ''; }
+}
+function alertSaveKey(k) {
+  if (!/^[a-f0-9]{96}$/.test(k) || !safeStorage.isEncryptionAvailable()) return;
+  try { fs.writeFileSync(dataFile('alert.dat'), safeStorage.encryptString(k)); const st = readJson('alerts.json'); st.last = 0; writeJson('alerts.json', st); } catch (e) {}
+  pollAlerts();
+}
+function alertTray() {
+  if (!tray) return;
+  try {
+    const icon = nativeImage.createFromPath(assetPath(alertUnread ? 'tray-alert.png' : 'icon.ico'));
+    if (!icon.isEmpty()) tray.setImage(alertUnread ? icon.resize({ width: 16, height: 16 }) : icon);
+    tray.setToolTip(alertUnread ? 'Kestovi Console · ' + alertUnread + ' new alert' + (alertUnread > 1 ? 's' : '') : 'Kestovi Console');
+  } catch (e) {}
+}
+function alertSeen() { if (alertUnread) { alertUnread = 0; alertTray(); } }
+async function pollAlerts() {
+  const k = alertKey(); if (!k || alertBusy) return; alertBusy = true;
+  try {
+    const st = readJson('alerts.json'), since = Number(st.last) || 0;
+    const base = CONSOLE_URL.split('?')[0];
+    const r = await net.fetch(base + '?api=consoleAlerts&k=' + encodeURIComponent(k) + '&since=' + since);
+    const j = JSON.parse(await r.text());
+    if (!j.ok) { if (j.revoked) { try { fs.unlinkSync(dataFile('alert.dat')); } catch (e) {} } return; }
+    if (!since) { st.last = Number(j.last) || 0; writeJson('alerts.json', st); return; }
+    const muted = Date.now() < (Number(st.muteUntil) || 0);
+    let max = since;
+    (j.alerts || []).slice().reverse().forEach((a) => {
+      if (a.id > max) max = a.id;
+      if (muted && a.level !== 'critical') return;
+      const silent = a.level === 'info' || (j.quiet && a.level !== 'critical');
+      try {
+        const n = new Notification({ title: a.title, body: a.body, icon: assetPath('icon.ico'), silent, urgency: a.level === 'critical' ? 'critical' : 'normal', timeoutType: a.level === 'critical' ? 'never' : 'default' });
+        n.on('click', () => { if (win) { win.show(); win.focus(); } alertSeen(); });
+        n.show();
+      } catch (e) {}
+      if (!win || !win.isVisible() || !win.isFocused()) alertUnread++;
+    });
+    st.last = (j.alerts && j.alerts.length) ? max : (Number(j.last) || since); writeJson('alerts.json', st);
+    alertTray();
+  } catch (e) {} finally { alertBusy = false; }
+}
+function muteAlerts() { const st = readJson('alerts.json'); st.muteUntil = Date.now() + 3600000; writeJson('alerts.json', st); }
+
 /* ---------- tray ---------- */
 function createTray() {
   const icon = nativeImage.createFromPath(assetPath('icon.ico'));
@@ -160,11 +211,12 @@ function createTray() {
     { label: 'Open Kestovi Console', click: () => { if (win) { win.show(); win.focus(); } } },
     { label: 'Check for updates', click: () => checkUpdates(true) },
     { label: 'Lock now', click: () => lockNow() },
+    { label: 'Mute alerts for 1 hour', click: () => muteAlerts() },
     { label: 'Start with Windows', type: 'checkbox', checked: autoStartOn(), click: (mi) => setAutoStart(mi.checked) },
     { type: 'separator' },
     { label: 'Quit', click: () => { quitting = true; app.quit(); } }
   ]));
-  tray.on('click', () => { if (win) { win.show(); win.focus(); } });
+  tray.on('click', () => { if (win) { win.show(); win.focus(); } alertSeen(); });
 }
 
 /* ---------- updates ---------- */
@@ -214,6 +266,9 @@ app.whenReady().then(async () => {
   setInterval(() => { try { if (!locked && powerMonitor.getSystemIdleTime() >= IDLE_LOCK_SEC) lockNow(); } catch (e) {} }, 15000);
   powerMonitor.on('lock-screen', () => lockNow());
   setupUpdates();
+  try { win.on('focus', alertSeen); } catch (e) {}
+  setTimeout(pollAlerts, 8000);
+  setInterval(pollAlerts, 60 * 1000);
 });
 app.on('window-all-closed', () => { /* keep running in the tray */ });
 
