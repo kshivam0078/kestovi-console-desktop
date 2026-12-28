@@ -1,0 +1,25 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Kestovi Console is locked</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<style>
+html,body{margin:0;height:100%;font:14px/1.5 "Segoe UI",system-ui,sans-serif;color:#eef0ff;background:radial-gradient(60% 70% at 15% 0%,rgba(61,94,255,.35),transparent 60%),radial-gradient(50% 60% at 100% 100%,rgba(0,212,170,.2),transparent 60%),#070a1c}
+.w{height:100%;display:grid;place-items:center}
+.c{text-align:center;padding:28px;border-radius:18px;background:rgba(20,24,50,.85);border:1px solid rgba(255,255,255,.12);width:320px}
+h1{font-size:17px;margin:10px 0 4px}p{color:#a9b0d6;font-size:12.5px;margin:0 0 16px}
+button{width:100%;border:0;border-radius:10px;padding:12px;background:#3d5eff;color:#fff;font:600 14px "Segoe UI",sans-serif;cursor:pointer}
+small{display:block;margin-top:14px;color:#6f77a3;font-size:11px}
+</style></head>
+<body><div class="w"><div class="c">
+<svg width="46" height="46" viewBox="0 0 48 48"><circle cx="24" cy="24" r="16" fill="none" stroke="#7b93ff" stroke-width="5"/><path d="M24 24 L34.5 13.5 L28 28 Z" fill="#00d4aa"/><path d="M24 24 L13.5 34.5 L20 20 Z" fill="#7b93ff"/></svg>
+<h1>Kestovi Console is locked</h1>
+<p id="s">Locked after 3 minutes idle</p>
+<button id="b" type="button">Unlock with Windows Hello</button>
+<small>Kestovi Technologies Pvt. Ltd. · All sign-ins are logged</small>
+</div></div>
+<script>
+var hello = new URLSearchParams(location.search).get('hello') === '1';
+var b = document.getElementById('b');
+if (!hello) { b.textContent = 'Sign in again'; document.getElementById('s').textContent = 'Windows Hello is not set up on this PC. Sign in again to continue.'; }
+b.onclick = function () { window.KestoviLock && window.KestoviLock.unlock(); };
+</script>
+</body></html>

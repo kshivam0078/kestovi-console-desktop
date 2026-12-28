@@ -1,0 +1,60 @@
+{
+  "name": "kestovi-console-desktop",
+  "version": "1.0.0",
+  "description": "Kestovi Console",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "build:win": "electron-builder --win"
+  },
+  "author": "Kestovi Technologies",
+  "license": "UNLICENSED",
+  "private": true,
+  "devDependencies": {
+    "electron": "33.4.11",
+    "electron-builder": "^25.1.8"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.9"
+  },
+  "build": {
+    "appId": "com.kestovi.console.desktop",
+    "productName": "Kestovi Console",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "hello.js",
+      "lock.html"
+    ],
+    "extraResources": [
+      {
+        "from": "assets",
+        "to": "assets"
+      }
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "assets/icon.ico",
+      "artifactName": "Kestovi.Console.Setup.exe"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    },
+    "publish": {
+      "provider": "github",
+      "owner": "kshivam0078",
+      "repo": "kestovi-console-desktop",
+      "releaseType": "release"
+    }
+  },
+  "allowScripts": {
+    "electron@33.4.11": true
+  },
+  "repository": "https://github.com/kshivam0078/kestovi-console-desktop"
+}

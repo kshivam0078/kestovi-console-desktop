@@ -1,0 +1,210 @@
+// Kestovi Console for Windows (Kestovi team only). Separate from the Kriyon desktop app.
+//  - Opens the Kestovi Console page in its own window; only Google pages open inside.
+//  - Screenshots and screen recording show a blank window (content protection).
+//  - Windows Hello sign-in: the server's device key is stored encrypted for this Windows user
+//    (Electron safeStorage / DPAPI) and only opened after a Windows Hello check.
+//  - Locks after 3 minutes idle; unlock with Windows Hello.
+//  - Updates download in the background and install when the app closes.
+const { app, BrowserWindow, WebContentsView, Tray, Menu, shell, nativeImage, ipcMain, powerMonitor, Notification, dialog, safeStorage } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const crypto = require('crypto');
+const hello = require('./hello.js');
+
+const CONSOLE_URL = 'https://script.google.com/macros/s/AKfycbzL9cLWjqy1c_5x0qpvYX6OyHv-jHnb6BzSd85osGm24qamFb72-tC0PJwcWXURy9Wu/exec?page=console';
+const IDLE_LOCK_SEC = 180;
+
+if (!app.requestSingleInstanceLock()) { app.quit(); }
+
+let win = null, lockView = null, tray = null, locked = false;
+let helloOk = false, bioPendingKey = '', bioLoginState = '', bioSaveState = '';
+
+function assetPath(f) { return app.isPackaged ? path.join(process.resourcesPath, 'assets', f) : path.join(__dirname, 'assets', f); }
+function dataFile(f) { return path.join(app.getPath('userData'), f); }
+function readJson(f) { try { return JSON.parse(fs.readFileSync(dataFile(f), 'utf8')); } catch (e) { return {}; } }
+function writeJson(f, o) { try { fs.writeFileSync(dataFile(f), JSON.stringify(o)); } catch (e) {} }
+
+function deviceId() {
+  const s = readJson('device.json');
+  if (s.id && /^kca_[a-z0-9]{20,40}$/.test(s.id)) return s.id;
+  const id = 'kca_' + crypto.randomUUID().replace(/-/g, '');
+  writeJson('device.json', { id });
+  return id;
+}
+
+/* ---------- fingerprint / Windows Hello key store ---------- */
+function bioHasKey() { try { return fs.existsSync(dataFile('bio.dat')); } catch (e) { return false; } }
+function bioClear() { try { fs.unlinkSync(dataFile('bio.dat')); } catch (e) {} writeJson('bio.json', {}); bioPendingKey = ''; }
+async function bioSave(key, label) {
+  bioSaveState = 'pending';
+  try {
+    if (!safeStorage.isEncryptionAvailable()) throw new Error('no encryption');
+    const ok = await hello.verify('Register Windows Hello for Kestovi Console');
+    if (!ok) { bioSaveState = 'fail'; return; }
+    fs.writeFileSync(dataFile('bio.dat'), safeStorage.encryptString(String(key)));
+    writeJson('bio.json', { label: String(label || '').slice(0, 40) });
+    bioSaveState = 'ok';
+  } catch (e) { bioClear(); bioSaveState = 'fail'; }
+}
+async function bioLogin() {
+  bioLoginState = 'pending'; bioPendingKey = '';
+  try {
+    if (!bioHasKey()) { bioLoginState = 'gone'; return; }
+    const ok = await hello.verify('Sign in to Kestovi Console');
+    if (!ok) { bioLoginState = 'fail'; return; }
+    bioPendingKey = safeStorage.decryptString(fs.readFileSync(dataFile('bio.dat')));
+    bioLoginState = bioPendingKey ? 'ok' : 'fail';
+  } catch (e) { bioClear(); bioLoginState = 'gone'; }
+}
+
+// Calls from the Console page (preload). Only answered for the Console window.
+function fromConsole(e) { return win && !win.isDestroyed() && e.sender === win.webContents; }
+ipcMain.on('kc-sync', (e, fn, a, b) => {
+  if (!fromConsole(e)) { e.returnValue = null; return; }
+  switch (fn) {
+    case 'deviceId': e.returnValue = deviceId(); break;
+    case 'appVersion': e.returnValue = app.getVersion(); break;
+    case 'kind': e.returnValue = 'desktop'; break;
+    case 'bioHasKey': e.returnValue = bioHasKey(); break;
+    case 'bioCanEnroll': e.returnValue = helloOk && safeStorage.isEncryptionAvailable(); break;
+    case 'bioLabel': e.returnValue = String(readJson('bio.json').label || ''); break;
+    case 'bioLoginState': e.returnValue = bioLoginState; break;
+    case 'bioSaveState': e.returnValue = bioSaveState; break;
+    case 'bioTakeKey': { const k = bioPendingKey; bioPendingKey = ''; e.returnValue = k; break; }
+    case 'bioLogin': bioLogin(); e.returnValue = true; break;
+    case 'bioSave':
+      if (typeof a === 'string' && a.indexOf('|') > 0 && a.length <= 300) bioSave(a, typeof b === 'string' ? b : '');
+      e.returnValue = true; break;
+    case 'bioClear': bioClear(); e.returnValue = true; break;
+    default: e.returnValue = null;
+  }
+});
+
+/* ---------- window ---------- */
+function allowedInside(u) {
+  try {
+    const x = new URL(u);
+    if (x.protocol !== 'https:') return false;
+    const h = x.hostname.toLowerCase();
+    return h === 'script.google.com' || h.endsWith('.googleusercontent.com') || h === 'accounts.google.com';
+  } catch (e) { return false; }
+}
+
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1280, height: 820, minWidth: 900, minHeight: 600,
+    title: 'Kestovi Console', backgroundColor: '#070a1c', autoHideMenuBar: true, show: false,
+    icon: assetPath('icon.ico'),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true, sandbox: true, nodeIntegration: false,
+      nodeIntegrationInSubFrames: true, spellcheck: false
+    }
+  });
+  win.setContentProtection(true);
+  win.removeMenu();
+  const ua = win.webContents.getUserAgent().replace(/\s*Electron\/[^\s]+/, '');
+  win.webContents.setUserAgent(ua + ' KestoviConsoleApp/' + app.getVersion() + ' (Desktop)');
+  win.webContents.setWindowOpenHandler(({ url }) => { if (!allowedInside(url)) shell.openExternal(url); return { action: 'deny' }; });
+  win.webContents.on('will-navigate', (ev, url) => { if (!allowedInside(url)) { ev.preventDefault(); shell.openExternal(url); } });
+  // Hide Google's "created by a Google Apps Script user" banner in the outer page (same as the phone apps).
+  win.webContents.on('did-finish-load', () => {
+    win.webContents.executeJavaScript(`(function(){function h(){var c=document.querySelectorAll('div,section');for(var i=0;i<c.length;i++){var el=c[i];if(el.children.length>4)continue;if((el.textContent||'').indexOf('created by a Google Apps Script user')!==-1){el.style.display='none';return true;}}return false;}if(h())return;var n=0,iv=setInterval(function(){n++;if(h()||n>20)clearInterval(iv);},500);})();`).catch(() => {});
+  });
+  win.once('ready-to-show', () => win.show());
+  win.on('resize', layoutLock);
+  win.loadURL(CONSOLE_URL);
+}
+
+/* ---------- idle lock ---------- */
+function layoutLock() { if (lockView && win) { const b = win.getContentBounds(); lockView.setBounds({ x: 0, y: 0, width: b.width, height: b.height }); } }
+function lockNow() {
+  if (locked || !win || win.isDestroyed()) return;
+  locked = true;
+  lockView = new WebContentsView({ webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true } });
+  win.contentView.addChildView(lockView);
+  layoutLock();
+  lockView.webContents.loadFile(path.join(__dirname, 'lock.html'), { query: { hello: helloOk ? '1' : '0' } });
+}
+async function unlock() {
+  if (!locked) return;
+  if (helloOk) { const ok = await hello.verify('Unlock Kestovi Console'); if (!ok) return; }
+  else { win.webContents.loadURL(CONSOLE_URL); }
+  try { win.contentView.removeChildView(lockView); lockView.webContents.close(); } catch (e) {}
+  lockView = null; locked = false;
+  if (win) win.focus();
+}
+ipcMain.on('kc-unlock', (e) => { if (lockView && e.sender === lockView.webContents) unlock(); });
+
+/* ---------- tray ---------- */
+function createTray() {
+  const icon = nativeImage.createFromPath(assetPath('icon.ico'));
+  tray = new Tray(icon.isEmpty() ? nativeImage.createEmpty() : icon);
+  tray.setToolTip('Kestovi Console');
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: 'Kestovi Console ' + app.getVersion(), enabled: false },
+    { label: 'Open Kestovi Console', click: () => { if (win) { win.show(); win.focus(); } } },
+    { label: 'Check for updates', click: () => checkUpdates(true) },
+    { label: 'Lock now', click: () => lockNow() },
+    { type: 'separator' },
+    { label: 'Quit', click: () => app.quit() }
+  ]));
+  tray.on('click', () => { if (win) { win.show(); win.focus(); } });
+}
+
+/* ---------- updates ---------- */
+let autoUpdater = null;
+function setupUpdates() {
+  if (!app.isPackaged) return;
+  try { autoUpdater = require('electron-updater').autoUpdater; } catch (e) { return; }
+  autoUpdater.autoDownload = true;
+  autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.on('update-downloaded', (info) => {
+    try {
+      const n = new Notification({ title: 'Update ready: v' + info.version, body: 'It installs when you close the app. Click to restart now.', icon: assetPath('icon.ico') });
+      n.on('click', async () => {
+        const r = await dialog.showMessageBox(win, { type: 'info', buttons: ['Restart now', 'Later'], defaultId: 0, cancelId: 1, title: 'Kestovi Console', message: 'Update ready: v' + info.version, detail: 'Restart now to finish the update, or it installs when you close the app.' });
+        if (r.response === 0) autoUpdater.quitAndInstall(false, true);
+      });
+      n.show();
+    } catch (e) {}
+  });
+  checkUpdates(false);
+  setInterval(() => checkUpdates(false), 30 * 60 * 1000);
+}
+function checkUpdates(manual) {
+  if (!autoUpdater) { if (manual) dialog.showMessageBox(win, { message: 'Updates are checked automatically in the installed app.' }); return; }
+  autoUpdater.checkForUpdates().then((r) => {
+    if (manual && (!r || !r.updateInfo || r.updateInfo.version === app.getVersion())) dialog.showMessageBox(win, { message: 'Kestovi Console is up to date.' });
+  }).catch(() => { if (manual) dialog.showMessageBox(win, { message: 'Could not check for updates. Please try again later.' }); });
+}
+
+/* ---------- start ---------- */
+app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } });
+app.whenReady().then(async () => {
+  app.setAppUserModelId('com.kestovi.console.desktop');
+  createWindow();
+  createTray();
+  hello.available().then((ok) => { helloOk = ok; });
+  setInterval(() => { try { if (!locked && powerMonitor.getSystemIdleTime() >= IDLE_LOCK_SEC) lockNow(); } catch (e) {} }, 15000);
+  powerMonitor.on('lock-screen', () => lockNow());
+  setupUpdates();
+});
+app.on('window-all-closed', () => app.quit());
+
+// Self-test (developer only): KC_SELFTEST=<folder> saves a screenshot and checks the bridge in every frame, then quits.
+if (process.env.KC_SELFTEST) {
+  app.whenReady().then(() => setTimeout(async () => {
+    const out = [];
+    try {
+      for (const f of win.webContents.mainFrame.framesInSubtree) {
+        let t = '?'; try { t = await f.executeJavaScript('typeof window.KestoviApp + "|" + (window.KestoviApp ? window.KestoviApp.kind() + "," + window.KestoviApp.deviceId().slice(0,8) + "," + window.KestoviApp.bioCanEnroll() : "") + "|" + !!document.getElementById("kcBioBox")'); } catch (e) { t = 'err ' + e.message; }
+        out.push(f.url.slice(0, 70) + ' => ' + t);
+      }
+      const img = await win.webContents.capturePage();
+      fs.writeFileSync(path.join(process.env.KC_SELFTEST, 'shot.png'), img.toPNG());
+    } catch (e) { out.push('ERR ' + e.message); }
+    fs.writeFileSync(path.join(process.env.KC_SELFTEST, 'frames.txt'), out.join('\n'));
+    app.quit();
+  }, 20000));
+}
